@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<manifest>
+  <!-- Dropped to fix bootctrl duplicate / Soong build error on hanoip -->
+  <remove-project name="LineageOS/android_hardware_qcom_bootctrl" />
+
+  <!-- hanoip device, kernel, vendor, and motorola hardware trees -->
+  <project path="device/motorola/hanoip" name="PianoDev0/android_device_motorola_hanoip" remote="github" revision="17.0" />
+  <project path="kernel/motorola/sm6150" name="jonashofficial/android_kernel_motorola_sm6150" remote="github" revision="17.0-ksu" />
+  <project path="vendor/motorola/hanoip" name="PianoDev0/android_vendor_motorola_hanoip" remote="github" revision="17.0" />
+  <project path="hardware/motorola" name="PianoDev0/android_hardware_motorola" remote="github" revision="17.0" />
+
+  <!-- Private release signing keys (requires GitHub Fine-grained PAT) -->
+  <project path="vendor/infinity-priv/keys" name="jonashofficial/vendor_infinity-priv_keys" remote="github" revision="main" />
+</manifest>
