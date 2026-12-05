@@ -6,20 +6,29 @@ ROM_DIR="$PWD"
 DO_SYNC=0
 DO_AUTH=0
 NO_KEYS=0
-GH_USER="${GH_USER:-x-access-token}"
+SETUP_ZRAM=1
+
+GIT_NAME="${GIT_NAME:-JonashOfficial}"
+GIT_EMAIL="${GIT_EMAIL:-PianoDev@seznam.cz}"
+REPO_URL="${REPO_URL:-https://github.com/Lunaris-AOSP/android}"
+REPO_BRANCH="${REPO_BRANCH:-16.2}"
 REPO_JOBS="${REPO_JOBS:-$(nproc --all)}"
+ZRAM_MULT="${ZRAM_MULT:-2}"
+GH_USER="${GH_USER:-x-access-token}"
 
 for arg in "$@"; do
   case "$arg" in
     --sync) DO_SYNC=1 ;;
     --auth) DO_AUTH=1 ;;
     --no-keys) NO_KEYS=1 ;;
+    --no-zram) SETUP_ZRAM=0 ;;
     --help|-h)
-      echo "Usage: $0 [ROM_DIR] [--sync] [--auth] [--no-keys]"
+      echo "Usage: $0 [ROM_DIR] [--sync] [--auth] [--no-keys] [--no-zram]"
       echo "  ROM_DIR     Path to repo root (default: current directory)"
-      echo "  --sync      Run repo sync after installing local_manifests/hanoip.xml"
+      echo "  --sync      Run repo sync after repo init and installing local_manifests/hanoip.xml"
       echo "  --auth      Store GitHub Fine-grained PAT in ~/.git-credentials (uses GH_TOKEN or prompts)"
       echo "  --no-keys   Install manifest without private vendor/lineage-priv/keys project"
+      echo "  --no-zram   Skip automatic ZRAM (${ZRAM_MULT}x RAM) setup"
       exit 0
       ;;
     -*)
@@ -31,6 +40,23 @@ for arg in "$@"; do
       ;;
   esac
 done
+
+configure_git_defaults() {
+  if [[ -z "$(git config --global --get user.name 2>/dev/null || true)" ]]; then
+    git config --global user.name "$GIT_NAME"
+    echo "==> Set git user.name=$GIT_NAME"
+  fi
+  if [[ -z "$(git config --global --get user.email 2>/dev/null || true)" ]]; then
+    git config --global user.email "$GIT_EMAIL"
+    echo "==> Set git user.email=$GIT_EMAIL"
+  fi
+  if [[ -z "$(git config --global --get color.ui 2>/dev/null || true)" ]]; then
+    git config --global color.ui auto
+  fi
+  if command -v git-lfs >/dev/null 2>&1; then
+    git lfs install --skip-repo >/dev/null 2>&1 || true
+  fi
+}
 
 configure_git_pat() {
   local token="$1"
@@ -49,6 +75,84 @@ configure_git_pat() {
   git config --global credential.helper store
   echo "==> Stored GitHub PAT in ~/.git-credentials (chmod 600)."
 }
+
+configure_zram() {
+  local SUDO=""
+  if [[ "${EUID:-$(id -u)}" -ne 0 ]]; then
+    if command -v sudo >/dev/null 2>&1; then
+      SUDO="sudo"
+    else
+      echo "WARNING: Not running as root and sudo not found; skipping ZRAM setup." >&2
+      return 0
+    fi
+  fi
+
+  local mem_kib target_bytes cur_size
+  mem_kib="$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)"
+  target_bytes=$((mem_kib * 1024 * ZRAM_MULT))
+
+  $SUDO modprobe zram num_devices=1 2>/dev/null || true
+  if [[ ! -e /sys/block/zram0 ]] && command -v apt-get >/dev/null 2>&1; then
+    echo "==> Installing linux-modules-extra-$(uname -r) for zram..."
+    $SUDO apt-get update -qq && $SUDO DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "linux-modules-extra-$(uname -r)" && $SUDO modprobe zram num_devices=1 || true
+  fi
+
+  if [[ ! -e /sys/block/zram0 ]]; then
+    echo "WARNING: /sys/block/zram0 unavailable; skipping ZRAM setup." >&2
+    return 0
+  fi
+
+  cur_size="$(cat /sys/block/zram0/disksize 2>/dev/null || echo 0)"
+  if grep -q '^/dev/zram0[[:space:]]' /proc/swaps 2>/dev/null && [[ "$cur_size" -ge $((target_bytes - 67108864)) ]]; then
+    echo "==> ZRAM already active ($((cur_size / 1024 / 1024)) MiB)."
+    return 0
+  fi
+
+  echo "==> Configuring ZRAM to ${ZRAM_MULT}x RAM ($((target_bytes / 1024 / 1024)) MiB)..."
+  if grep -q '^/dev/zram0[[:space:]]' /proc/swaps 2>/dev/null; then
+    $SUDO swapoff /dev/zram0
+  fi
+  echo 1 | $SUDO tee /sys/block/zram0/reset >/dev/null
+
+  if grep -qw zstd /sys/block/zram0/comp_algorithm 2>/dev/null; then
+    echo zstd | $SUDO tee /sys/block/zram0/comp_algorithm >/dev/null || true
+  elif grep -qw lz4 /sys/block/zram0/comp_algorithm 2>/dev/null; then
+    echo lz4 | $SUDO tee /sys/block/zram0/comp_algorithm >/dev/null || true
+  fi
+
+  echo "$target_bytes" | $SUDO tee /sys/block/zram0/disksize >/dev/null
+  $SUDO mkswap /dev/zram0 >/dev/null
+  $SUDO swapon -p 100 /dev/zram0
+  $SUDO sysctl -w vm.swappiness=100 vm.page-cluster=0 >/dev/null 2>&1 || true
+  swapon --show=NAME,SIZE,USED,PRIO /dev/zram0 2>/dev/null || true
+}
+
+ensure_repo_bin() {
+  if command -v repo >/dev/null 2>&1; then
+    return 0
+  fi
+  echo "==> Installing git-repo tool..."
+  local SUDO=""
+  if [[ "${EUID:-$(id -u)}" -eq 0 ]]; then
+    curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo -o /usr/local/bin/repo
+    chmod +x /usr/local/bin/repo
+    export PATH="/usr/local/bin:$PATH"
+  elif command -v sudo >/dev/null 2>&1; then
+    local tmp_repo
+    tmp_repo="$(mktemp)"
+    curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo -o "$tmp_repo"
+    sudo install -m 0755 "$tmp_repo" /usr/local/bin/repo
+    rm -f "$tmp_repo"
+    export PATH="/usr/local/bin:$PATH"
+  else
+    mkdir -p "${HOME}/.local/bin"
+    curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo -o "${HOME}/.local/bin/repo"
+    chmod +x "${HOME}/.local/bin/repo"
+    export PATH="${HOME}/.local/bin:$PATH"
+  fi
+}
+
+configure_git_defaults
 
 if [[ -n "${GH_TOKEN:-}" ]]; then
   configure_git_pat "$GH_TOKEN"
@@ -69,12 +173,19 @@ elif [[ "$DO_AUTH" -eq 1 ]]; then
   fi
 fi
 
+if [[ "$DO_AUTH" -eq 1 && "$DO_SYNC" -eq 0 && ! -d "$ROM_DIR/.repo" ]]; then
+  exit 0
+fi
+
+if [[ "$SETUP_ZRAM" -eq 1 ]]; then
+  configure_zram
+fi
+
+mkdir -p "$ROM_DIR"
 if [[ ! -d "$ROM_DIR/.repo" ]]; then
-  if [[ "$DO_AUTH" -eq 1 ]]; then
-    exit 0
-  fi
-  echo "ERROR: $ROM_DIR does not look like a repo workspace (.repo missing)." >&2
-  exit 1
+  ensure_repo_bin
+  echo "==> Running repo init ($REPO_URL -b $REPO_BRANCH --git-lfs)..."
+  (cd "$ROM_DIR" && repo init -u "$REPO_URL" -b "$REPO_BRANCH" --git-lfs)
 fi
 
 echo "==> Installing local_manifests/hanoip.xml into $ROM_DIR/.repo/local_manifests/"
@@ -85,7 +196,7 @@ else
   cp "$SCRIPT_DIR/local_manifests/hanoip.xml" "$ROM_DIR/.repo/local_manifests/hanoip.xml"
 fi
 
-if [[ -n "$(git -C "$ROM_DIR/.repo/manifests" status -s)" ]]; then
+if [[ -d "$ROM_DIR/.repo/manifests" ]] && [[ -n "$(git -C "$ROM_DIR/.repo/manifests" status -s)" ]]; then
   echo "==> Cleaning manual edits in .repo/manifests..."
   git -C "$ROM_DIR/.repo/manifests" checkout -- .
 fi
@@ -102,6 +213,7 @@ if [[ "$DO_SYNC" -eq 1 ]]; then
       unset INPUT_TOKEN
     fi
   fi
+  ensure_repo_bin
   echo "==> Syncing repositories..."
   (cd "$ROM_DIR" && repo sync -c -j"$REPO_JOBS" --force-sync --no-clone-bundle --no-tags)
 fi

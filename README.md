@@ -12,23 +12,25 @@ No custom ROM source patches are applied on this branch.
 
 ## 2. Bootstrap a fresh build machine
 
+Everything (Git identity, `git-lfs`, `2x RAM` ZRAM with `zstd`/`lz4`, `repo` binary, `repo init -u https://github.com/Lunaris-AOSP/android -b 16.2 --git-lfs`, `local_manifests/hanoip.xml`, and `repo sync`) is automated:
+
 ```bash
-mkdir -p ~/rom && cd ~/rom
-repo init -u https://github.com/Lunaris-AOSP/android -b 16.2 --git-lfs
 git clone -b lunaris https://github.com/jonashofficial/hanoip-build-setup.git
 GH_TOKEN="github_pat_..." ./hanoip-build-setup/setup_hanoip.sh ~/rom --sync
 ```
 
-Optional flags:
+Optional flags and environment overrides:
 - `--no-keys` — skip private `vendor/lineage-priv/keys` checkout (e.g. without PAT)
+- `--no-zram` — skip automatic `2x RAM` ZRAM setup (`ZRAM_MULT=2` by default)
 - `--auth` — store PAT interactively in `~/.git-credentials`
+- `GIT_NAME` / `GIT_EMAIL` — override default Git identity (`JonashOfficial` / `PianoDev@seznam.cz`)
 - `REPO_JOBS=4` — override parallel sync job count (defaults to `$(nproc --all)`)
 
 ## 3. Build
 
 ```bash
 cd ~/rom
-. build/envsetup.sh
+. b*/env*
 lunch lineage_hanoip-bp4a-user
 m bacon
 ```
