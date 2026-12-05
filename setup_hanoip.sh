@@ -7,6 +7,7 @@ DO_SYNC=0
 DO_AUTH=0
 NO_KEYS=0
 SETUP_ZRAM=1
+SETUP_RCLONE=1
 
 GIT_NAME="${GIT_NAME:-JonashOfficial}"
 GIT_EMAIL="${GIT_EMAIL:-PianoDev@seznam.cz}"
@@ -22,13 +23,15 @@ for arg in "$@"; do
     --auth) DO_AUTH=1 ;;
     --no-keys) NO_KEYS=1 ;;
     --no-zram) SETUP_ZRAM=0 ;;
+    --no-rclone) SETUP_RCLONE=0 ;;
     --help|-h)
-      echo "Usage: $0 [ROM_DIR] [--sync] [--auth] [--no-keys] [--no-zram]"
-      echo "  ROM_DIR     Path to repo root (default: current directory)"
-      echo "  --sync      Run repo sync after repo init and installing local_manifests/hanoip.xml"
-      echo "  --auth      Store GitHub Fine-grained PAT in ~/.git-credentials (uses GH_TOKEN or prompts)"
-      echo "  --no-keys   Install manifest without private vendor/lineage-priv/keys project"
-      echo "  --no-zram   Skip automatic ZRAM (${ZRAM_MULT}x RAM) setup"
+      echo "Usage: $0 [ROM_DIR] [--sync] [--auth] [--no-keys] [--no-zram] [--no-rclone]"
+      echo "  ROM_DIR      Path to repo root (default: current directory)"
+      echo "  --sync       Run repo sync after repo init and installing local_manifests/hanoip.xml"
+      echo "  --auth       Store GitHub Fine-grained PAT in ~/.git-credentials (uses GH_TOKEN or prompts)"
+      echo "  --no-keys    Install manifest without private vendor/lineage-priv/keys project"
+      echo "  --no-zram    Skip automatic ZRAM (${ZRAM_MULT}x RAM) setup"
+      echo "  --no-rclone  Skip installing rclone and transferring ~/.config/rclone/rclone.conf"
       exit 0
       ;;
     -*)
@@ -127,12 +130,48 @@ configure_zram() {
   swapon --show=NAME,SIZE,USED,PRIO /dev/zram0 2>/dev/null || true
 }
 
+configure_rclone() {
+  if [[ "$SETUP_RCLONE" -eq 0 || "$NO_KEYS" -eq 1 ]]; then
+    return 0
+  fi
+
+  local SUDO=""
+  if [[ "${EUID:-$(id -u)}" -ne 0 ]] && command -v sudo >/dev/null 2>&1; then
+    SUDO="sudo"
+  fi
+
+  if ! command -v rclone >/dev/null 2>&1; then
+    if [[ "${EUID:-$(id -u)}" -eq 0 || -n "$SUDO" ]] && command -v apt-get >/dev/null 2>&1; then
+      echo "==> Installing rclone..."
+      $SUDO apt-get update -qq && $SUDO DEBIAN_FRONTEND=noninteractive apt-get install -y -qq rclone || true
+    fi
+  fi
+
+  local src="$ROM_DIR/vendor/lineage-priv/keys/rclone/rclone.conf"
+  local dst_dir="${HOME}/.config/rclone"
+  local dst="$dst_dir/rclone.conf"
+  if [[ -f "$src" ]]; then
+    (
+      umask 077
+      mkdir -p "$dst_dir"
+      chmod 700 "$dst_dir"
+      if [[ ! -f "$dst" ]] || ! cmp -s "$src" "$dst"; then
+        cp "$src" "$dst"
+        chmod 600 "$dst"
+        echo "==> Installed rclone configuration into $dst (chmod 600)."
+      else
+        chmod 600 "$dst"
+        echo "==> rclone configuration in $dst already up to date."
+      fi
+    )
+  fi
+}
+
 ensure_repo_bin() {
   if command -v repo >/dev/null 2>&1; then
     return 0
   fi
   echo "==> Installing git-repo tool..."
-  local SUDO=""
   if [[ "${EUID:-$(id -u)}" -eq 0 ]]; then
     curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo -o /usr/local/bin/repo
     chmod +x /usr/local/bin/repo
@@ -222,4 +261,7 @@ if [[ -d "$ROM_DIR/vendor/lineage-priv/keys" ]]; then
   chmod 600 "$ROM_DIR/vendor/lineage-priv/keys/"*.pk8 2>/dev/null || true
 fi
 
-echo "==> Done. Ready to build (e.g. . build/envsetup.sh && lunch lineage_hanoip-bp4a-user && m bacon)."
+configure_rclone
+
+echo "==> Done. Build with: . build/envsetup.sh && lunch lineage_hanoip-bp4a-user && m bacon"
+echo "==> After build, upload to Google Drive with: $SCRIPT_DIR/upload_rom.sh $ROM_DIR"
