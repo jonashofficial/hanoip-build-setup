@@ -4,24 +4,22 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROM_DIR="$PWD"
 DO_SYNC=0
-APPLY_LOWRAM=0
 DO_AUTH=0
 NO_KEYS=0
 GH_USER="${GH_USER:-x-access-token}"
+REPO_JOBS="${REPO_JOBS:-$(nproc --all)}"
 
 for arg in "$@"; do
   case "$arg" in
     --sync) DO_SYNC=1 ;;
-    --lowram) APPLY_LOWRAM=1 ;;
     --auth) DO_AUTH=1 ;;
     --no-keys) NO_KEYS=1 ;;
     --help|-h)
-      echo "Usage: $0 [ROM_DIR] [--sync] [--lowram] [--auth] [--no-keys]"
+      echo "Usage: $0 [ROM_DIR] [--sync] [--auth] [--no-keys]"
       echo "  ROM_DIR     Path to repo root (default: current directory)"
       echo "  --sync      Run repo sync after installing local_manifests/hanoip.xml"
-      echo "  --lowram    Apply build/soong 11GB low-RAM tuning patch"
       echo "  --auth      Store GitHub Fine-grained PAT in ~/.git-credentials (uses GH_TOKEN or prompts)"
-      echo "  --no-keys   Install manifest without private vendor/infinity-priv/keys project"
+      echo "  --no-keys   Install manifest without private vendor/lineage-priv/keys project"
       exit 0
       ;;
     -*)
@@ -105,37 +103,11 @@ if [[ "$DO_SYNC" -eq 1 ]]; then
     fi
   fi
   echo "==> Syncing repositories..."
-  (cd "$ROM_DIR" && repo sync -c -j4 --no-clone-bundle --no-tags --force-sync)
+  (cd "$ROM_DIR" && repo sync -c -j"$REPO_JOBS" --force-sync --no-clone-bundle --no-tags)
 fi
 
-if [[ -d "$ROM_DIR/vendor/infinity-priv/keys" ]]; then
-  chmod 600 "$ROM_DIR/vendor/infinity-priv/keys/"*.pk8 2>/dev/null || true
+if [[ -d "$ROM_DIR/vendor/lineage-priv/keys" ]]; then
+  chmod 600 "$ROM_DIR/vendor/lineage-priv/keys/"*.pk8 2>/dev/null || true
 fi
 
-SETTINGS_DIR="$ROM_DIR/packages/apps/Settings"
-SETTINGS_PATCH="$SCRIPT_DIR/patches/0001-settings-dt2w-rro.patch"
-if [[ -d "$SETTINGS_DIR" && -s "$SETTINGS_PATCH" ]]; then
-  if git -C "$SETTINGS_DIR" log -n 20 --oneline | grep -qF "Settings: Allow RRO hiding Moto-managed wake/gesture entries"; then
-    echo "==> packages/apps/Settings already has DT2W/RRO patch; skipping."
-  elif git -C "$SETTINGS_DIR" apply --check "$SETTINGS_PATCH" 2>/dev/null; then
-    echo "==> Applying 0001-settings-dt2w-rro.patch to packages/apps/Settings..."
-    git -C "$SETTINGS_DIR" am "$SETTINGS_PATCH"
-  else
-    echo "WARNING: 0001-settings-dt2w-rro.patch did not apply cleanly (maybe already present or upstream changed)." >&2
-  fi
-fi
-
-if [[ "$APPLY_LOWRAM" -eq 1 ]]; then
-  SOONG_DIR="$ROM_DIR/build/soong"
-  SOONG_PATCH="$SCRIPT_DIR/patches/0002-soong-lowram-11gb.patch"
-  if [[ -d "$SOONG_DIR" && -s "$SOONG_PATCH" ]]; then
-    if git -C "$SOONG_DIR" apply --reverse --check "$SOONG_PATCH" 2>/dev/null; then
-      echo "==> build/soong already has low-RAM patch; skipping."
-    else
-      echo "==> Applying 0002-soong-lowram-11gb.patch to build/soong..."
-      git -C "$SOONG_DIR" apply "$SOONG_PATCH"
-    fi
-  fi
-fi
-
-echo "==> Done. Ready to build (e.g. . build/envsetup.sh && lunch infinity_hanoip-user && m bacon)."
+echo "==> Done. Ready to build (e.g. . build/envsetup.sh && lunch lineage_hanoip-bp4a-user && m bacon)."
